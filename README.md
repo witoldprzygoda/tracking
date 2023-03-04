@@ -1,6 +1,6 @@
 # unraveltools
 
-## python
+## `python`
 
 Simple bare bones prototype for unraveling procedure written in python and numpy.
 
@@ -12,6 +12,6 @@ Main program for simple unraveling procedure. Help available `$ ./unraveltools.p
 
 Script for converting `ROOT` files into `npy` files containing arrays. 
 
-## data
+## `data`
 
 Convinient directory for data. Contents will be ignored by git.
