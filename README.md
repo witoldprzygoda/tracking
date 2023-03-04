@@ -10,5 +10,8 @@ Main program for simple unraveling procedure. Help available `$ ./unraveltools.p
 
 ### `convertToNumpy`
 
-Script for converting `ROOT` files into `npy` files containing arrays. An example is available
-in `./out_temp_1`.
+Script for converting `ROOT` files into `npy` files containing arrays. 
+
+## data
+
+Convinient directory for data. Contents will be ignored by git.
