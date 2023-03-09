@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+
+import os
+import sys
+import numpy as np
+import argparse
+
+from unraveltools import *
+
+if(__name__ == "__main__"):
+    parser = argparse.ArgumentParser(description = "Test unraveltools_1 module.")
+    parser.add_argument("input" , help = "Directory with the input data.")
+    parser.add_argument("output" , help = "Directory to save the output.")
+    parser.add_argument("-r" , "--resolution" , help = "Diameter of peak column." , type = np.float64 , default =  0.00000009)
+    parser.add_argument("-e" , "--event" , help = "Event number." , type = int , default =  10)
+    parser.add_argument("-m" , "--min" , help = "Smallest number of hits." , type = int , default =  10)
+    parser.add_argument("-b" , "--buffer" , help = "Buffer size." , type = int , default =  20)
+    parser.add_argument("-t" , "--threshold" , help = "Threshold for peak in buffer." , type = int , default =  5)
+    parser.add_argument("-d" , "--dparameters" , help = "Parameters for unraveling dalong , dperp , dnu." , type = np.float64 , nargs = 3)
+    parser.add_argument("-s" , "--steps" , help = "Steps to dalong , dperp , dnu." , type = int , default =  100)
+    parser.add_argument("-a" , "--all" , help = "Number of trajectories." , type = int , default =  1000)
+
+    args = parser.parse_args()
+
+    if(os.path.exists(args.output)):
+        sys.stderr.write("Output directory exists. Exiting.\n")
+        sys.exit(1)
+
+    os.mkdir(args.output)
+
+    with open(os.path.join(args.output , "README") , "w") as f:
+        f.write("""# each row contains
+
+  `id v change tocNorm nu` 
+
+  id : number of track
+
+  v == 0 : changing helix center along the vector from the origin to the helix center [m]
+
+  v == 1 : rotating the vector from the origin to the helix center [m]
+
+  v == 2 : changing helix pitch"
+  
+  change : the change to parameter where the peak is still detected
+
+  tocNorm : length of vector from origin to helix center
+
+  nu : absolute value of helix pitch
+
+# other
+
+  args.dparameters : """ + str(args.dparameters) + """
+
+  args.steps : """ + str(args.steps) + """
+""")
+
+    # load_data:
+    data = loadData(args.input)
+
+    # [0 , -1 , 1 , -2 , 2 , -3 , 3 , ...], sauce : https://stackabuse.com/python-how-to-flatten-list-of-lists/
+    steps = [item for sublist in [[-s , s] for s in range(args.steps)] for item in sublist][1:]
+
+    for ind in range(args.all):
+
+        # take random charged track from event with at least args.min hits:
+        t = extractRandomChargedTrack(data , eventId = args.event , minHits = args.min)
+        
+        # extract event 
+        event = extractEvent(data , args.event)
+
+        rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = None , None , None , None , None , None , None , None , None
+        
+        for v in [0 , 1 , 2]:
+            for ii in steps:
+
+                dalong = 0.0
+                dperp = 0.0
+                dnu = 0.0
+                ok = False
+
+                if v == 0:
+                    dalong = ii * args.dparameters[0] / args.steps
+                if v == 1:
+                    dperp = ii * args.dparameters[1] / args.steps
+                if v == 2:
+                    dnu = ii * args.dparameters[2] / args.steps
+
+                # get helix parameters from track
+                cx , cy , nu = getTrajectoryData(t)
+
+                # zbar and peak position after unraveling
+                tzbar = t["hits"][0 , 2] # with this choice it is easy to work out the peak position
+                tx = t["hits"][0 , 0]
+                ty = t["hits"][0 , 1]
+
+                #toc = np.array([cx - tx , cy - ty])
+                toc = np.array([cx , cy])
+                tocNorm = np.linalg.norm(toc)
+                ntoc = toc / tocNorm
+
+                dangle = dperp / tocNorm;
+
+                rm = np.array([[np.cos(dangle), -np.sin(dangle)], [np.sin(dangle), np.cos(dangle)]])
+
+                rtoc = np.matmul(rm , ntoc)
+                stoc = rtoc * (tocNorm + dalong)
+
+                #cx = tx + stoc[0]
+                #cy = ty + stoc[1]
+                cx = stoc[0]
+                cy = stoc[1]
+                nu = nu + dnu
+
+                # unraveling event
+                unraveled = unravelWithParameters(cx , cy , nu , tzbar , event["hits"])
+
+                xdata = unraveled[: , 0]
+                ydata = unraveled[: , 1]
+               
+                # searching along x axis
+
+                xdata_argsort = xdata.argsort().flatten()
+                
+                xdatasorted = xdata[xdata_argsort]
+                ydatasorted = ydata[xdata_argsort]
+
+                foundx = None
+                foundy = None 
+                for i in range(0 , xdatasorted.shape[0] - args.buffer): # TODO - replace this loop with numpy methods
+                    # assume that currentx , currenty is part of the peak
+                    currentx = xdatasorted[i]
+                    currenty = ydatasorted[i]
+
+                    xbuffer = np.abs(xdatasorted[i : i + args.buffer] - currentx)
+                    ybuffer = np.abs(ydatasorted[i : i + args.buffer] - currenty)
+                    
+                    xwhere = np.argwhere(xbuffer < args.resolution).flatten()
+                    ywhere = np.argwhere(ybuffer < args.resolution).flatten()
+
+                    where = np.intersect1d(xwhere , ywhere)
+                    
+                    if(where.shape[0] > args.threshold):
+                        foundx = currentx
+                        foundy = currenty
+                        break
+
+                rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = ind , v , ii , tx , foundx , ty , foundy , tocNorm , nu - dnu
+                
+                if(
+                        (foundx is None) or
+                        (foundy is None) or
+                        (np.abs(foundx - tx) >= args.resolution) or
+                        (np.abs(foundy - ty) >= args.resolution)
+                    ):
+                    with open(os.path.join(args.output , "results") , 'a+') as f:
+                        #f.write('{0} {1} {2} {3} {4} {5} {6} {7} {8}\n'.format(rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu))
+                        f.write('{0} {1} {2} {3} {4}\n'.format(rind , rv , np.abs(rii * args.dparameters[rv] / args.steps) , rtocNorm , np.abs(rnu)))
+                    break
+

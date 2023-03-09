@@ -126,7 +126,7 @@ if(__name__ == "__main__"):
     parser.add_argument("-e" , "--event" , help = "Event number." , type = int , default =  10)
     parser.add_argument("-m" , "--min" , help = "Smallest number of hits." , type = int , default =  10)
     parser.add_argument("-b" , "--buffer" , help = "Buffer size." , type = int , default =  20)
-    parser.add_argument("-t" , "--threshold" , help = "Threshold for peak in buffer." , type = int , default =  9)
+    parser.add_argument("-t" , "--threshold" , help = "Threshold for peak in buffer." , type = int , default =  5)
     parser.add_argument("-p" , "--parameters" , help = "Parameters for unraveling xc , yc , nu." , type = np.float64 , nargs = 3)
     parser.add_argument("-d" , "--dparameters" , help = "Parameters for unraveling dxc , dyc , dnu." , type = np.float64 , nargs = 3)
 
@@ -180,38 +180,66 @@ if(__name__ == "__main__"):
 
     xdata = unraveled[: , 0]
     ydata = unraveled[: , 1]
+    
+    xdata_argsort = xdata.argsort().flatten()
+    
+    xdatasorted = xdata[xdata_argsort]
+    ydatasorted = ydata[xdata_argsort]
 
-    xdatasorted = np.sort(xdata)
-    ydatasorted = np.sort(ydata)
-
-    print("-- estimating x position of peak")
+    print("-- estimating position of peak, searching along x axis")
     foundx = None
-    # TODO - replace this loop with numpy methods
-    for i in range(0 , xdatasorted.shape[0] - args.buffer):
+    foundy = None 
+    for i in range(0 , xdatasorted.shape[0] - args.buffer): # TODO - replace this loop with numpy methods
+        # assume that currentx , currenty is part of the peak
         currentx = xdatasorted[i]
-        buffer = np.abs(xdatasorted[i : i + args.buffer] - currentx)
-        count = np.count_nonzero(buffer < args.resolution)
-        if(count > args.threshold):
-            foundx = currentx
-            break
-    print("   peak position along x : " , foundx)
-    print("   expected position along x : " , tx)
-
-    print("-- estimating y position of peak")
-    foundy = None
-    # TODO - replace this loop with numpy methods
-    for i in range(0 , ydatasorted.shape[0] - args.buffer):
         currenty = ydatasorted[i]
-        buffer = np.abs(ydatasorted[i : i + args.buffer] - currenty)
-        count = np.count_nonzero(buffer < args.resolution)
-        if(count > args.threshold):
+
+        xbuffer = np.abs(xdatasorted[i : i + args.buffer] - currentx)
+        ybuffer = np.abs(ydatasorted[i : i + args.buffer] - currenty)
+        
+        xwhere = np.argwhere(xbuffer < args.resolution).flatten()
+        ywhere = np.argwhere(ybuffer < args.resolution).flatten()
+
+        where = np.intersect1d(xwhere , ywhere)
+        
+        if(where.shape[0] > args.threshold):
+            foundx = currentx
             foundy = currenty
             break
+
+    print("   peak position along x : " , foundx)
+    print("   expected position along x : " , tx)
     print("   peak position along y : " , foundy)
     print("   expected position along y : " , ty)
 
-        
+    ydata_argsort = ydata.argsort().flatten()
+    
+    ydatasorted = ydata[ydata_argsort]
+    xdatasorted = xdata[ydata_argsort]
 
-    #counts , bins = np.histogram(xdata , bins = np.arange(np.min(xdata) , np.max(xdata) + 0.00001 , 0.00001))
-    #plt.stairs(counts , bins)
-    #plt.show()
+    print("-- estimating position of peak, searching along y axis")
+    foundx = None
+    foundy = None 
+    for i in range(0 , ydatasorted.shape[0] - args.buffer): # TODO - replace this loop with numpy methods
+        # assume that currentx , currenty is part of the peak
+        currentx = xdatasorted[i]
+        currenty = ydatasorted[i]
+
+        xbuffer = np.abs(xdatasorted[i : i + args.buffer] - currentx)
+        ybuffer = np.abs(ydatasorted[i : i + args.buffer] - currenty)
+        
+        xwhere = np.argwhere(xbuffer < args.resolution).flatten()
+        ywhere = np.argwhere(ybuffer < args.resolution).flatten()
+
+        where = np.intersect1d(xwhere , ywhere)
+        
+        if(where.shape[0] > args.threshold):
+            foundx = currentx
+            foundy = currenty
+            break
+
+    print("   peak position along x : " , foundx)
+    print("   expected position along x : " , tx)
+    print("   peak position along y : " , foundy)
+    print("   expected position along y : " , ty)
+
