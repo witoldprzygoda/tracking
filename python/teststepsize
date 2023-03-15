@@ -7,6 +7,7 @@ import argparse
 
 import sys
 import hashlib
+import subprocess
 
 from unraveltools import *
 
@@ -55,17 +56,28 @@ if(__name__ == "__main__"):
         for arg in vars(args):
             f.write(str(arg) + ": " + str(getattr(args , arg)) + "\n")
 
-        f.write("# script hash\n")
+        f.write("# sha1 script hash\n")
         f.write("script_hash: " + sha1.hexdigest() + "\n")
 
+        f.write("# commit hash\n")
+        wd = os.getcwd()
+        os.chdir(os.path.dirname(os.path.realpath(__file__)))
+        f.write("commit_hash: " + subprocess.check_output(["git" , "rev-parse" , "HEAD"]).decode("utf-8").replace("\n" , " ") + "\n")
+        os.chdir(wd)
+        
+    with open(os.path.join(args.output , "trajectories") , "a+") as f:
         f.write("# chosen trajectories (ind , cx , cy , nu , zbar , [hits])\n")
 
+    with open(os.path.join(args.output , "results") , 'a+') as f:
+        f.write("# maximum step (rind , rv , np.abs(rii * args.dparameters[rv] / args.steps) , rtocNorm , np.abs(rnu))\n")
 
     # load_data:
     data = loadData(args.input)
 
     # [0 , -1 , 1 , -2 , 2 , -3 , 3 , ...], sauce : https://stackabuse.com/python-how-to-flatten-list-of-lists/
     steps = [item for sublist in [[-s , s] for s in range(args.steps)] for item in sublist][1:]
+
+    ok = 0
 
     for ind in range(args.all):
 
@@ -75,8 +87,8 @@ if(__name__ == "__main__"):
         # get helix parameters from track
         cx , cy , nu = getTrajectoryData(t)
 
-        with open(os.path.join(args.output , "README") , "a+") as f:
-            f.write("trajectory: " + 
+        with open(os.path.join(args.output , "trajectories") , "a+") as f:
+            f.write(
                     str(ind) + " " + 
                     str(cx) + " " + 
                     str(cy) + " " + 
@@ -175,6 +187,15 @@ if(__name__ == "__main__"):
                 rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = ind , v , ii , tx , foundx , ty , foundy , tocNorm , nu - dnu
                 
                 if(
+                        (foundx is not None) and
+                        (foundy is not None) and
+                        (np.abs(foundx - tx) < args.resolution) and
+                        (np.abs(foundy - ty) < args.lresolution) and
+                        v == 0 and 
+                        ii == 0
+                    ):
+                    ok += 1
+                if(
                         (foundx is None) or
                         (foundy is None) or
                         (np.abs(foundx - tx) >= args.resolution) or
@@ -183,4 +204,8 @@ if(__name__ == "__main__"):
                     with open(os.path.join(args.output , "results") , 'a+') as f:
                         f.write('{0} {1} {2} {3} {4}\n'.format(rind , rv , np.abs(rii * args.dparameters[rv] / args.steps) , rtocNorm , np.abs(rnu)))
                     break
+
+    with open(os.path.join(args.output , "success") , 'a+') as f:
+        f.write("success: " + str(ok) + "\n")
+        f.write("all: " + str(args.all) + "\n")
 
