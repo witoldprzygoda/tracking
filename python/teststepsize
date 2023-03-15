@@ -63,6 +63,8 @@ if(__name__ == "__main__"):
         wd = os.getcwd()
         os.chdir(os.path.dirname(os.path.realpath(__file__)))
         f.write("commit_hash: " + subprocess.check_output(["git" , "rev-parse" , "HEAD"]).decode("utf-8").replace("\n" , " ") + "\n")
+        f.write("# git status\n")
+        f.write(subprocess.check_output(["git" , "status"]).decode("utf-8").replace("\n" , " ") + "\n")
         os.chdir(wd)
         
     with open(os.path.join(args.output , "trajectories") , "a+") as f:
