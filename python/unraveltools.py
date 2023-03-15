@@ -119,6 +119,22 @@ def unravelFromTrajectory(zbar , traj , data):
     rx , ry , nu = traj["geometry"][2:5]
     return {"unraveledHits" : unravelWithParameters(rx , ry , nu , zbar , data["hits"])}
 
+def changeUnraveledCoordinates(rx , ry , unraveledhits):
+    x = unraveledhits[: , 0]
+    y = unraveledhits[: , 1]
+    angles = np.arctan2(y - ry , x - rx) # see definition of arctan2
+    distances = np.sqrt((x - rx) * (x - rx) + (y - ry) * (y - ry))
+    travel = distances * angles
+
+    return np.transpose(
+            np.concatenate(
+                [
+                    distances.reshape((1 , distances.shape[0])) , 
+                    travel.reshape((1 , travel.shape[0]))
+                ] , axis = 0
+                )
+            )
+
 if(__name__ == "__main__"):
     parser = argparse.ArgumentParser(description = "Test unraveltools_1 module.")
     parser.add_argument("input" , help = "Directory with the input data.")

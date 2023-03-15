@@ -5,13 +5,17 @@ import sys
 import numpy as np
 import argparse
 
+import sys
+import hashlib
+
 from unraveltools import *
 
 if(__name__ == "__main__"):
-    parser = argparse.ArgumentParser(description = "Test unraveltools_1 module.")
+    parser = argparse.ArgumentParser(description = "Create a map of the step size.")
     parser.add_argument("input" , help = "Directory with the input data.")
     parser.add_argument("output" , help = "Directory to save the output.")
-    parser.add_argument("-r" , "--resolution" , help = "Diameter of peak column." , type = np.float64 , default =  0.00000009)
+    parser.add_argument("-r" , "--resolution" , help = "Bin size in a direction perpendicular to the helix." , type = np.float64 , default =  0.00000009)
+    parser.add_argument("-l" , "--lresolution" , help = "Bin size in a direction along the helix." , type = np.float64 , default =  0.00000009)
     parser.add_argument("-e" , "--event" , help = "Event number." , type = int , default =  10)
     parser.add_argument("-m" , "--min" , help = "Smallest number of hits." , type = int , default =  10)
     parser.add_argument("-b" , "--buffer" , help = "Buffer size." , type = int , default =  20)
@@ -19,8 +23,12 @@ if(__name__ == "__main__"):
     parser.add_argument("-d" , "--dparameters" , help = "Parameters for unraveling dalong , dperp , dnu." , type = np.float64 , nargs = 3)
     parser.add_argument("-s" , "--steps" , help = "Steps to dalong , dperp , dnu." , type = int , default =  100)
     parser.add_argument("-a" , "--all" , help = "Number of trajectories." , type = int , default =  1000)
+    parser.add_argument("-c" , "--changecoordinates" , action = "store_true")
 
     args = parser.parse_args()
+
+    if(not args.changecoordinates):
+        args.lresolution = args.resolution
 
     if(os.path.exists(args.output)):
         sys.stderr.write("Output directory exists. Exiting.\n")
@@ -29,30 +37,29 @@ if(__name__ == "__main__"):
     os.mkdir(args.output)
 
     with open(os.path.join(args.output , "README") , "w") as f:
-        f.write("""# each row contains
 
-  `id v change tocNorm nu` 
+        # sauce : https://www.tutorialspoint.com/How-to-Find-Hash-of-File-using-Python
+        BUF_SIZE = 32768 # Read file in 32kb chunks
+        sha1 = hashlib.sha1()
 
-  id : number of track
+        pth = os.path.realpath(__file__)
+        
+        with open(pth , "rb") as g:
+            while True:
+                data = g.read(BUF_SIZE)
+                if(not data):
+                    break
+                sha1.update(data)
 
-  v == 0 : changing helix center along the vector from the origin to the helix center [m]
+        f.write("# command line arguments\n")
+        for arg in vars(args):
+            f.write(str(arg) + ": " + str(getattr(args , arg)) + "\n")
 
-  v == 1 : rotating the vector from the origin to the helix center [m]
+        f.write("# script hash\n")
+        f.write("script_hash: " + sha1.hexdigest() + "\n")
 
-  v == 2 : changing helix pitch"
-  
-  change : the change to parameter where the peak is still detected
+        f.write("# chosen trajectories (ind , cx , cy , nu , zbar , [hits])\n")
 
-  tocNorm : length of vector from origin to helix center
-
-  nu : absolute value of helix pitch
-
-# other
-
-  args.dparameters : """ + str(args.dparameters) + """
-
-  args.steps : """ + str(args.steps) + """
-""")
 
     # load_data:
     data = loadData(args.input)
@@ -65,18 +72,29 @@ if(__name__ == "__main__"):
         # take random charged track from event with at least args.min hits:
         t = extractRandomChargedTrack(data , eventId = args.event , minHits = args.min)
         
+        # get helix parameters from track
+        cx , cy , nu = getTrajectoryData(t)
+
+        with open(os.path.join(args.output , "README") , "a+") as f:
+            f.write("trajectory: " + 
+                    str(ind) + " " + 
+                    str(cx) + " " + 
+                    str(cy) + " " + 
+                    str(nu) + " " + 
+                    str(t["hits"][0 , 2]) + " " + 
+                    np.array2string(t["hits"]).replace("\n" , " ") + "\n")
+
         # extract event 
         event = extractEvent(data , args.event)
 
         rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = None , None , None , None , None , None , None , None , None
         
-        for v in [0 , 1 , 2]:
+        for v in [0 , 1 , 2]: # TODO : 0 change is calculated three times
             for ii in steps:
 
                 dalong = 0.0
                 dperp = 0.0
                 dnu = 0.0
-                ok = False
 
                 if v == 0:
                     dalong = ii * args.dparameters[0] / args.steps
@@ -85,15 +103,11 @@ if(__name__ == "__main__"):
                 if v == 2:
                     dnu = ii * args.dparameters[2] / args.steps
 
-                # get helix parameters from track
-                cx , cy , nu = getTrajectoryData(t)
-
                 # zbar and peak position after unraveling
                 tzbar = t["hits"][0 , 2] # with this choice it is easy to work out the peak position
                 tx = t["hits"][0 , 0]
                 ty = t["hits"][0 , 1]
 
-                #toc = np.array([cx - tx , cy - ty])
                 toc = np.array([cx , cy])
                 tocNorm = np.linalg.norm(toc)
                 ntoc = toc / tocNorm
@@ -105,8 +119,6 @@ if(__name__ == "__main__"):
                 rtoc = np.matmul(rm , ntoc)
                 stoc = rtoc * (tocNorm + dalong)
 
-                #cx = tx + stoc[0]
-                #cy = ty + stoc[1]
                 cx = stoc[0]
                 cy = stoc[1]
                 nu = nu + dnu
@@ -114,8 +126,24 @@ if(__name__ == "__main__"):
                 # unraveling event
                 unraveled = unravelWithParameters(cx , cy , nu , tzbar , event["hits"])
 
-                xdata = unraveled[: , 0]
-                ydata = unraveled[: , 1]
+                # changing coordinates
+                #unraveledc = changeUnraveledCoordinates(cx , cy , unraveled)
+
+                xdata , ydata = None , None
+
+                if(not args.changecoordinates):
+                    xdata = unraveled[: , 0] 
+                    ydata = unraveled[: , 1]
+                else:
+                    # changing coordinates
+                    unraveledc = changeUnraveledCoordinates(cx , cy , unraveled)
+                    xdata = unraveledc[: , 0] # distances
+                    ydata = unraveledc[: , 1] # travel
+
+                    # peak position
+                    tunraveled = unravelWithParameters(cx , cy , nu , tzbar , t["hits"])
+                    tunraveledc = changeUnraveledCoordinates(cx , cy , tunraveled)
+                    tx , ty = tunraveledc[0 , 0] , tunraveledc[0 , 1]
                
                 # searching along x axis
 
@@ -135,7 +163,7 @@ if(__name__ == "__main__"):
                     ybuffer = np.abs(ydatasorted[i : i + args.buffer] - currenty)
                     
                     xwhere = np.argwhere(xbuffer < args.resolution).flatten()
-                    ywhere = np.argwhere(ybuffer < args.resolution).flatten()
+                    ywhere = np.argwhere(ybuffer < args.lresolution).flatten()
 
                     where = np.intersect1d(xwhere , ywhere)
                     
@@ -150,10 +178,9 @@ if(__name__ == "__main__"):
                         (foundx is None) or
                         (foundy is None) or
                         (np.abs(foundx - tx) >= args.resolution) or
-                        (np.abs(foundy - ty) >= args.resolution)
+                        (np.abs(foundy - ty) >= args.lresolution)
                     ):
                     with open(os.path.join(args.output , "results") , 'a+') as f:
-                        #f.write('{0} {1} {2} {3} {4} {5} {6} {7} {8}\n'.format(rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu))
                         f.write('{0} {1} {2} {3} {4}\n'.format(rind , rv , np.abs(rii * args.dparameters[rv] / args.steps) , rtocNorm , np.abs(rnu)))
                     break
 
