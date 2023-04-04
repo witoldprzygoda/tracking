@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+
+import os
+import sys
+import numpy as np
+import argparse
+
+import sys
+import hashlib
+import subprocess
+
+from unraveltools import *
+
+if(__name__ == "__main__"):
+    parser = argparse.ArgumentParser(description = "Create a map of the step size.")
+    parser.add_argument("input" , help = "Directory with the input data.")
+    parser.add_argument("output" , help = "Directory to save the output.")
+    parser.add_argument('-v' , "--verbose" , help = "Verbose output." , action = "store_true")
+    parser.add_argument("-r" , "--resolution" , help = "Bin size in a direction perpendicular to the helix." , type = np.float64 , default =  0.00000009)
+    parser.add_argument("-l" , "--lresolution" , help = "Bin size in a direction along the helix." , type = np.float64 , default =  0.00000009)
+    parser.add_argument("-e" , "--event" , help = "Event number. If negative then the event will be randomly chosen from 0 ... |event| - 1" , type = int , default =  10)
+    parser.add_argument("-m" , "--min" , help = "Smallest number of hits." , type = int , default =  10)
+    parser.add_argument("-b" , "--buffer" , help = "Buffer size." , type = int , default =  20)
+    parser.add_argument("-t" , "--threshold" , help = "Threshold for peak in buffer." , type = int , default =  5)
+    parser.add_argument("-d" , "--dparameters" , help = "Parameters for unraveling dalong , dperp , dnu." , type = np.float64 , nargs = 3)
+    parser.add_argument("-s" , "--steps" , help = "Steps to dalong , dperp , dnu." , type = int , default =  100)
+    parser.add_argument("-a" , "--all" , help = "Number of trajectories." , type = int , default =  1000)
+    parser.add_argument("-c" , "--changecoordinates" , action = "store_true")
+
+    args = parser.parse_args()
+
+    if(args.event < 0):
+        args.event = np.random.randint(0 , high = np.abs(args.event))
+
+    if(not args.changecoordinates):
+        args.lresolution = args.resolution
+
+    if(os.path.exists(args.output)):
+        sys.stderr.write("Output directory exists. Exiting.\n")
+        sys.exit(1)
+
+    os.mkdir(args.output)
+
+    with open(os.path.join(args.output , "README") , "w") as f:
+
+        # sauce : https://www.tutorialspoint.com/How-to-Find-Hash-of-File-using-Python
+        BUF_SIZE = 32768 # Read file in 32kb chunks
+        sha1 = hashlib.sha1()
+
+        pth = os.path.realpath(__file__)
+        
+        with open(pth , "rb") as g:
+            while True:
+                data = g.read(BUF_SIZE)
+                if(not data):
+                    break
+                sha1.update(data)
+
+        f.write("# command line arguments\n")
+        for arg in vars(args):
+            f.write(str(arg) + ": " + str(getattr(args , arg)) + "\n")
+
+        f.write("# sha1 script hash\n")
+        f.write("script_hash: " + sha1.hexdigest() + "\n")
+
+        f.write("# commit hash\n")
+        wd = os.getcwd()
+        os.chdir(os.path.dirname(os.path.realpath(__file__)))
+        f.write("commit_hash: " + subprocess.check_output(["git" , "rev-parse" , "HEAD"]).decode("utf-8").replace("\n" , " ") + "\n")
+        f.write("# git status\n")
+        f.write("git_status: " + subprocess.check_output(["git" , "status"]).decode("utf-8").replace("\n" , " ") + "\n")
+        os.chdir(wd)
+        
+    with open(os.path.join(args.output , "trajectories") , "a+") as f:
+        f.write("# chosen trajectories (event , ind , cx , cy , nu , zbar , [hits])\n")
+
+    with open(os.path.join(args.output , "results") , 'a+') as f:
+        f.write("# maximum step (rind , rv , np.abs(rii * args.dparameters[rv] / args.steps) , rtocNorm , np.abs(rnu))\n")
+
+    # load_data:
+    data = loadData(args.input)
+
+    # [0 , -1 , 1 , -2 , 2 , -3 , 3 , ...], sauce : https://stackabuse.com/python-how-to-flatten-list-of-lists/
+    #steps = [item for sublist in [[-s , s] for s in range(args.steps)] for item in sublist][1:]
+
+    ok = 0
+
+    for ind in range(args.all):
+
+        # take random charged track from event with at least args.min hits:
+        t = extractRandomChargedTrack(data , eventId = args.event , minHits = args.min)
+        
+        # get helix parameters from track
+        cx , cy , nu = getTrajectoryData(t)
+
+        if(args.verbose):
+            print("#newTrajectory#              ind , event , cx , cy , nu : " , ind , args.event , cx , cy , nu)
+
+        with open(os.path.join(args.output , "trajectories") , "a+") as f:
+            f.write(
+                    str(args.event) + " " + 
+                    str(ind) + " " + 
+                    str(cx) + " " + 
+                    str(cy) + " " + 
+                    str(nu) + " " + 
+                    str(t["hits"][0 , 2]) + " " + 
+                    np.array2string(t["hits"]).replace("\n" , " ") + "\n")
+
+        # extract event 
+        event = extractEvent(data , args.event)
+
+        rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = None , None , None , None , None , None , None , None , None
+        
+        for v in [0 , 1 , 2]: # TODO : 0 change is calculated three times
+            
+            change = 1.0
+            rangeEnd = 0.0
+            
+            lastGoodParameters = None
+            lastGoodChange = None
+            
+            for ii in range(args.steps):
+ 
+                success = True
+
+                for sign in [1.0 , -1.0]:
+                    
+                    if(args.verbose):
+                        print("#currentChange#              v , change , rangeEnd , ii , sign : " , v , change , rangeEnd , ii , sign)
+
+                    dalong = 0.0
+                    dperp = 0.0
+                    dnu = 0.0
+
+                    lastChange = 0.0
+
+                    if v == 0:
+                        #dalong = float(ii) * args.dparameters[0] / float(args.steps)
+                        dalong = rangeEnd * sign * args.dparameters[0]
+                        lastChange = dalong
+                    if v == 1:
+                        #dperp = float(ii) * args.dparameters[1] / float(args.steps)
+                        dperp = rangeEnd * sign * args.dparameters[1]
+                        lastChange = dperp
+                    if v == 2:
+                        #dnu = float(ii) * args.dparameters[2] / float(args.steps)
+                        dnu = rangeEnd * sign * args.dparameters[2] 
+                        lastChange = dnu
+                    
+                    if(args.verbose):
+                        print("#parameterChange#            lastChange : " , lastChange)
+
+                    # zbar and peak position after unraveling
+                    tzbar = t["hits"][0 , 2] # with this choice it is easy to work out the peak position
+                    tx = t["hits"][0 , 0]
+                    ty = t["hits"][0 , 1]
+
+                    toc = np.array([cx , cy])
+                    tocNorm = np.linalg.norm(toc)
+                    ntoc = toc / tocNorm
+
+                    dangle = dperp / tocNorm;
+
+                    rm = np.array([[np.cos(dangle), -np.sin(dangle)], [np.sin(dangle), np.cos(dangle)]])
+
+                    rtoc = np.matmul(rm , ntoc)
+                    stoc = rtoc * (tocNorm + dalong)
+
+                    cx = stoc[0]
+                    cy = stoc[1]
+                    nu = nu + dnu
+
+                    # unraveling event
+                    unraveled = unravelWithParameters(cx , cy , nu , tzbar , event["hits"])
+
+                    # changing coordinates
+                    #unraveledc = changeUnraveledCoordinates(cx , cy , unraveled)
+
+                    xdata , ydata = None , None
+
+                    if(not args.changecoordinates):
+                        xdata = unraveled[: , 0] 
+                        ydata = unraveled[: , 1]
+                    else:
+                        # changing coordinates
+                        unraveledc = changeUnraveledCoordinates(cx , cy , unraveled)
+                        xdata = unraveledc[: , 0] # distances
+                        ydata = unraveledc[: , 1] # travel
+
+                        # peak position
+                        tc = changeUnraveledCoordinates(cx , cy , t["hits"]) 
+                        tx , ty = tc[0 , 0] , tc[0 , 1] # the first point should remain unchanged if tzbar is the z coordinate of the first point
+                        #if(args.verbose):
+                        #    tunraveled = unravelWithParameters(cx , cy , nu , tzbar , t["hits"])
+                        #    tunraveledc = changeUnraveledCoordinates(cx , cy , tunraveled)
+                        #    txx , tyy = tunraveledc[0 , 0] , tunraveledc[0 , 1]
+                        #    print("#changeCoordinates# args.event , ind , v , ii , tx - txx , ty - tyy , dalong , dperp , dnu : " , args.event , ind , v , ii , tx - txx , ty - tyy , dalong , dperp , dnu)
+                   
+                    # searching along x axis
+
+                    xdata_argsort = xdata.argsort().flatten()
+                    
+                    xdatasorted = xdata[xdata_argsort]
+                    ydatasorted = ydata[xdata_argsort]
+
+                    foundx = None
+                    foundy = None 
+                    for i in range(0 , xdatasorted.shape[0] - args.buffer): # TODO - replace this loop with numpy methods
+                        # assume that currentx , currenty is part of the peak
+                        currentx = xdatasorted[i]
+                        currenty = ydatasorted[i]
+
+                        xbuffer = np.abs(xdatasorted[i : i + args.buffer] - currentx)
+                        ybuffer = np.abs(ydatasorted[i : i + args.buffer] - currenty)
+                        
+                        xwhere = np.argwhere(xbuffer < args.resolution).flatten()
+                        ywhere = np.argwhere(ybuffer < args.lresolution).flatten()
+
+                        where = np.intersect1d(xwhere , ywhere)
+                        
+                        if(where.shape[0] > args.threshold):
+                            foundx = currentx
+                            foundy = currenty
+                            break
+
+                    rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = ind , v , ii , tx , foundx , ty , foundy , tocNorm , nu - dnu
+                    
+                    if(
+                            v == 0 and 
+                            rangeEnd == 0.0 and
+                            sign == 1.0 and
+                            (foundx is not None) and
+                            (foundy is not None) and
+                            (np.abs(foundx - tx) < args.resolution) and
+                            (np.abs(foundy - ty) < args.lresolution)
+                        ):
+                        ok += 1
+                        if(args.verbose):
+                            print("#ok#                         v , rangeEnd , sign , ok : " , v , rangeEnd , sign , ok)
+                    if(
+                            (foundx is None) or
+                            (foundy is None) or
+                            (np.abs(foundx - tx) >= args.resolution) or
+                            (np.abs(foundy - ty) >= args.lresolution) 
+                        ):
+                        success = False
+                        if(args.verbose):
+                            print("#peakNotFound#               v , rangeEnd , sign , ok : " , v , rangeEnd , sign , ok)
+                        break
+                    else:
+                        lastGoodParameters = (rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu)
+                        lastGoodChange = lastChange
+                        if(args.verbose):
+                            print("#peakFound#                  v , rangeEnd , sign , ok : " , v , rangeEnd , sign , ok)
+               
+                if(rangeEnd == 0.0 and (not success)):
+                    if(args.verbose):
+                        print("#failed#                     v , ii , sign , change , rangeEnd : " , v , ii , sign , change , rangeEnd)
+                    break
+                else:
+                    if(ii != args.steps - 1):
+                        if(args.verbose):
+                            print("#changingRange#              sucess , v , rangeEnd , sign , ok : " , success , v , rangeEnd , sign , ok)
+                        if(success):
+                            rangeEnd = rangeEnd + change
+                        else:
+                            rangeEnd = rangeEnd - change
+                        change *= 0.5
+
+            if(lastGoodParameters is not None):
+                with open(os.path.join(args.output , "results") , 'a+') as f:
+                    rind , rv , rii , rtx , rfoundx , rty , rfoundy , rtocNorm , rnu = lastGoodParameters
+                    f.write('{0} {1} {2} {3} {4}\n'.format(rind , rv , np.abs(lastGoodChange) , rtocNorm , np.abs(rnu)))
+
+    with open(os.path.join(args.output , "success") , 'a+') as f:
+        f.write("success: " + str(ok) + "\n")
+        f.write("all: " + str(args.all) + "\n")
+
